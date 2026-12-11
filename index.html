@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>OrlaLivre – Protótipo</title>
+<meta name="claude:search" content="Protótipo interativo da plataforma OrlaLivre para passeios marítimos em Maceió. Alterna entre visão do turista e do jangadeiro, com tábua de marés, vagas em tempo real, split Pix, fila virtual e check-in offline por QR Code.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdn.jsdelivr.net/npm/lucide@0.263.1/dist/umd/lucide.min.js"></script>
+<style>
+:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+body{background:#eef6fa;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#0b2545}
+.card{background:#fff;border-radius:16px;box-shadow:0 1px 3px rgba(11,37,69,.12);padding:16px}
+.btn{border-radius:12px;padding:10px 16px;font-weight:600;transition:.15s}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+</style>
+</head>
+<body>
+<div id="app" class="max-w-4xl mx-auto p-3 sm:p-5"></div>
+<div id="toast" class="fixed left-1/2 -translate-x-1/2 bottom-5 z-50 hidden px-4 py-3 rounded-xl text-white text-sm font-medium shadow-lg max-w-[92vw]"></div>
+<script>
+const $=s=>document.querySelector(s);
+const mk=(n,v,c)=>({n,v,seats:c,taken:0,earn:0});
+const B={
+ pj:{name:'Pajuçara (Jangadas – Piscinas Naturais)',unit:'Jangada',price:80,q:[mk('Mestre João','Jangada #04',6),mk('Mestre Carlos','Jangada #07',6),mk('Mestre Antônio','Jangada #12',6)],hist:[
+  {t:'08:10',b:'Mestre Carlos',p:6,v:'Jangada #07'},{t:'07:30',b:'Mestre João',p:5,v:'Jangada #04'}]},
+ fr:{name:'Praia do Francês (Lanchas)',unit:'Lancha',price:100,q:[mk('Capitão Davi','Lancha Sereia',8),mk('Capitão Rui','Lancha Maré Mansa',8),mk('Capitão Léo','Lancha Sol Nascente',8)],hist:[
+  {t:'08:40',b:'Capitão Rui',p:7,v:'Lancha Maré Mansa'}]}
+};
+B.pj.q[0].earn=360;B.pj.q[1].earn=432;B.pj.q[2].earn=216;
+B.fr.q[0].earn=504;B.fr.q[1].earn=630;B.fr.q[2].earn=0;
+const TIDES=[['05:20','Alta',2.1],['09:30','Baixa',0.4],['15:40','Alta',2.3],['21:50','Baixa',0.5]];
+const SLOTS=[['07:30',1.4],['09:00',0.6],['10:30',0.5],['12:00',0.8],['14:00',1.7],['15:30',2.3]];
+const ok=h=>h<=1.0;
+const S={view:'t',beach:'pj',slot:null,qty:1,step:'sel',res:null,tickets:[],net:true,pending:[],last:null,vmsg:null};
+const R$=v=>'R$ '+v.toFixed(2).replace('.',',');
+function toast(m,c='#0b2545'){const t=$('#toast');t.textContent=m;t.style.background=c;t.classList.remove('hidden');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.add('hidden'),3800)}
+function qr(code){let s=0;for(const ch of code)s=(s*31+ch.charCodeAt(0))>>>0;const r=()=>(s=(s*1664525+1013904223)>>>0)/4294967296;const N=21;let d='';
+ const fin=(x,y)=>x<7&&y<7||x>13&&y<7||x<7&&y>13;
+ for(let y=0;y<N;y++)for(let x=0;x<N;x++){let on;
+  if(fin(x,y)){const lx=x%14,ly=y%14;const m=Math.max(Math.abs((x<7?x:x-14)-3),Math.abs((y<7?y:y-14)-3));on=m!==2}
+  else on=r()>.5;
+  if(on)d+=`<rect x="${x}" y="${y}" width="1" height="1"/>`}
+ return `<svg viewBox="-1 -1 23 23" class="w-40 h-40 bg-white p-1 rounded-lg border" fill="#0b2545">${d}</svg>`}
+function depart(bk,boat,pax){const b=B[bk];b.q=b.q.filter(x=>x!==boat);boat.taken=0;b.q.push(boat);
+ b.hist.unshift({t:new Date().toTimeString().slice(0,5),b:boat.n,p:pax,v:boat.v});
+ toast(`🚤 ${boat.n} partiu lotado/iniciou viagem e foi para o FIM da fila`,'#0f766e')}
+function book(){const b=B[S.beach];const boat=b.q.find(x=>x.seats-x.taken>=S.qty);
+ if(!boat)return toast('Sem vagas suficientes na fila atual','#b45309');
+ boat.taken+=S.qty;S.res={bk:S.beach,boat,qty:S.qty,slot:S.slot,total:S.qty*b.price,departed:false};
+ if(boat.taken>=boat.seats){S.res.departed=true;depart(S.beach,boat,boat.taken)}
+ S.step='pay';render()}
+function cancel(){const r=S.res;if(!r.departed)r.boat.taken-=r.qty;S.res=null;S.step='sel';render()}
+function pay(){const r=S.res;const code='OL-'+Math.random().toString(36).slice(2,6).toUpperCase()+'-'+Math.floor(1000+Math.random()*9000);
+ r.boat.earn+=r.total*.9;r.code=code;
+ const t={code,slot:r.slot,qty:r.qty,boat:r.boat.n,vessel:r.boat.v,bk:r.bk,total:r.total,used:false};S.tickets.push(t);S.last=t;S.step='ok';render()}
+function startTrip(i){const b=B[S.beach];const boat=b.q[i];if(boat.taken===0)return toast('Nenhum passageiro a bordo','#b45309');depart(S.beach,boat,boat.taken);render()}
+function validate(code){code=(code||'').trim().toUpperCase();const t=S.tickets.find(x=>x.code===code);
+ if(!t)S.vmsg={c:'red',m:'Bilhete não encontrado no cache local.'};
+ else if(t.used)S.vmsg={c:'amber',m:`Bilhete ${code} JÁ UTILIZADO.`};
+ else{t.used=true;if(!S.net){S.pending.push(code);S.vmsg={c:'green',m:`✔ ${code} validado LOCALMENTE (sem sinal). Pendente de sincronização.`}}
+  else S.vmsg={c:'green',m:`✔ ${code} validado e sincronizado na nuvem.`}}
+ render()}
+function setNet(v){S.net=v;if(v&&S.pending.length){toast(`📶 Sinal restabelecido: ${S.pending.length} check-in(s) sincronizado(s)`,'#0f766e');S.pending=[]}render()}
+function tide(){const b=B[S.beach];return `<div class="card"><h3 class="font-bold flex items-center gap-2"><i data-lucide="waves" class="w-5 h-5 text-cyan-600"></i>Tábua de Marés <span class="text-xs font-normal text-slate-500">(Marinha do Brasil · 10/12/2026)</span></h3>
+ <div class="grid grid-cols-4 gap-2 mt-3 text-center text-sm">${TIDES.map(([h,t,m])=>`<div class="rounded-xl p-2 ${t=='Baixa'?'bg-emerald-50 text-emerald-800':'bg-amber-50 text-amber-800'}"><div class="font-bold">${h}</div><div>${t}</div><div class="text-xs">${m.toFixed(1)} m</div></div>`).join('')}</div></div>`}
+function turista(){const b=B[S.beach];
+ let h=`<div class="flex gap-2 flex-wrap">${Object.entries(B).map(([k,v])=>`<button onclick="S.beach='${k}';S.slot=null;S.qty=1;S.step='sel';render()" class="btn text-sm ${S.beach==k?'bg-cyan-600 text-white':'bg-white text-slate-700'}">${v.name}</button>`).join('')}</div>`;
+ if(S.step=='sel'){
+  h+=`<div class="grid md:grid-cols-2 gap-3 mt-3">${tide()}
+  <div class="card"><h3 class="font-bold flex items-center gap-2"><i data-lucide="users" class="w-5 h-5 text-cyan-600"></i>Ocupação da fila (tempo real)</h3>
+  <div class="mt-3 space-y-2">${b.q.map((x,i)=>{const f=x.seats-x.taken;return `<div class="rounded-xl border p-3 ${i==0?'border-cyan-500 bg-cyan-50':''}"><div class="flex justify-between text-sm"><b>${i+1}º ${x.v}</b><span>${x.n}</span></div><div class="flex gap-1 mt-2">${Array.from({length:x.seats},(_,k)=>`<span class="h-3 flex-1 rounded ${k<x.taken?'bg-slate-300':'bg-emerald-400'}"></span>`).join('')}</div><div class="text-xs mt-1 text-slate-600">${f} de ${x.seats} lugares disponíveis${i==0?' · <b class="text-cyan-700">próxima da vez</b>':''}</div></div>`}).join('')}</div></div></div>
+  <div class="card mt-3"><h3 class="font-bold flex items-center gap-2"><i data-lucide="clock" class="w-5 h-5 text-cyan-600"></i>Escolha o horário</h3>
+  <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-3">${SLOTS.map(([t,m])=>{const g=ok(m),sel=S.slot==t;return `<button onclick="pick('${t}',${m})" class="text-left rounded-xl border-2 p-3 ${g?(sel?'border-emerald-600 bg-emerald-50':'border-emerald-200 bg-white hover:border-emerald-400'):'border-red-200 bg-red-50 opacity-80 cursor-not-allowed'}"><div class="font-bold text-lg">${t}</div>${g?`<div class="text-xs font-semibold text-emerald-700 flex items-center gap-1"><i data-lucide="check-circle" class="w-3 h-3"></i>Maré Ideal – Navegação Segura</div>`:`<div class="text-xs font-semibold text-red-700 flex items-center gap-1"><i data-lucide="lock" class="w-3 h-3"></i>BLOQUEADO · Maré ${m>=2?'Alta ':'subindo '}${m.toFixed(1)}m</div>`}<div class="text-xs text-slate-500">${m.toFixed(1)} m</div></button>`}).join('')}</div>
+  <div class="flex flex-wrap items-center gap-4 mt-4"><div class="flex items-center gap-3"><span class="text-sm font-medium">Ingressos:</span><button class="btn bg-slate-100" onclick="S.qty=Math.max(1,S.qty-1);render()">−</button><b class="text-xl w-6 text-center">${S.qty}</b><button class="btn bg-slate-100" onclick="S.qty=Math.min(${b.q[0].seats},S.qty+1);render()">+</button></div>
+  <div class="text-sm">${R$(b.price)} / pessoa · total <b>${R$(S.qty*b.price)}</b></div>
+  <button ${S.slot?'':'disabled'} onclick="book()" class="btn bg-cyan-600 text-white ml-auto">Confirmar reserva</button></div></div>`}
+ if(S.step=='pay'){const r=S.res;h+=`<div class="card mt-3"><h3 class="font-bold text-lg flex items-center gap-2"><i data-lucide="receipt" class="w-5 h-5 text-cyan-600"></i>Checkout transparente</h3>
+  <p class="text-sm mt-1">${r.qty} ingresso(s) · ${r.slot} · atribuído automaticamente a <b>${r.boat.n}</b> (${r.boat.v})</p>
+  <div class="mt-3 text-3xl font-extrabold">${R$(r.total)} <span class="text-sm font-normal text-slate-500">preço fixo, sem intermediários</span></div>
+  <div class="mt-4 rounded-xl overflow-hidden flex h-10 text-white text-sm font-bold"><div class="bg-emerald-600 flex items-center justify-center" style="width:90%">90% · ${R$(r.total*.9)}</div><div class="bg-amber-500 flex items-center justify-center" style="width:10%">10%</div></div>
+  <div class="grid sm:grid-cols-2 gap-2 mt-2 text-sm"><div class="rounded-xl bg-emerald-50 p-3"><b class="text-emerald-800">Split Pix instantâneo:</b> ${R$(r.total*.9)} vão direto para a conta de ${r.boat.n}.</div><div class="rounded-xl bg-amber-50 p-3"><b class="text-amber-800">Taxa da plataforma:</b> ${R$(r.total*.1)} (manutenção e suporte).</div></div>
+  <div class="flex gap-2 mt-4"><button onclick="cancel()" class="btn bg-slate-100">Cancelar</button><button onclick="pay()" class="btn bg-emerald-600 text-white flex-1 flex items-center justify-center gap-2"><i data-lucide="qr-code" class="w-5 h-5"></i>Simular Pagamento Pix Confirmado</button></div></div>`}
+ if(S.step=='ok'){const t=S.last;h+=`<div class="card mt-3 text-center"><div class="inline-flex items-center gap-2 bg-emerald-100 text-emerald-800 rounded-full px-3 py-1 text-sm font-semibold"><i data-lucide="badge-check" class="w-4 h-4"></i>Pix confirmado</div>
+  <h3 class="font-bold text-lg mt-2">Comprovante de embarque</h3><div class="flex justify-center my-3">${qr(t.code)}</div>
+  <div class="font-mono text-xl font-bold tracking-wider">${t.code}</div>
+  <p class="text-sm text-slate-600 mt-1">${t.qty} pessoa(s) · ${t.slot} · ${t.vessel} · ${t.boat} · ${R$(t.total)}</p>
+  <div class="mt-3 rounded-xl bg-emerald-50 text-emerald-800 text-sm p-3 flex items-center gap-2 justify-center"><i data-lucide="banknote" class="w-4 h-4"></i>Repasse Pix de ${R$(t.total*.9)} já caiu na conta de ${t.boat}.</div>
+  <button onclick="S.step='sel';S.slot=null;S.qty=1;render()" class="btn bg-cyan-600 text-white mt-4">Nova reserva</button></div>`}
+ return h}
+function pick(t,m){if(!ok(m))return toast(`⚠️ Segurança: horário ${t} bloqueado automaticamente (maré ${m.toFixed(1)}m). Navegação não recomendada.`,'#b91c1c');S.slot=t;render()}
+function jang(){const b=B[S.beach];const tot=b.q.reduce((a,x)=>a+x.earn,0);
+ let h=`<div class="flex gap-2 flex-wrap">${Object.entries(B).map(([k,v])=>`<button onclick="S.beach='${k}';render()" class="btn text-sm ${S.beach==k?'bg-cyan-600 text-white':'bg-white text-slate-700'}">${v.name}</button>`).join('')}</div>`;
+ h+=`<div class="grid md:grid-cols-2 gap-3 mt-3"><div class="card"><h3 class="font-bold flex items-center gap-2"><i data-lucide="list-ordered" class="w-5 h-5 text-cyan-600"></i>Fila virtual (distribuição sequencial)</h3><div class="mt-3 space-y-2">${b.q.map((x,i)=>`<div class="rounded-xl border p-3 flex items-center gap-3 ${i==0?'border-cyan-500 bg-cyan-50':''}"><div class="w-8 h-8 rounded-full bg-[#0b2545] text-white flex items-center justify-center font-bold">${i+1}</div><div class="flex-1 text-sm"><b>${x.n}</b> · ${x.v}<div class="text-xs text-slate-500">${x.taken}/${x.seats} a bordo</div></div><button onclick="startTrip(${i})" class="btn text-xs bg-white border">Iniciar viagem</button></div>`).join('')}</div><p class="text-xs text-slate-500 mt-2">Novas reservas vão ao 1º da fila com vaga. Ao lotar ou iniciar viagem, o barco vai para o fim.</p></div>
+ <div class="card"><h3 class="font-bold flex items-center gap-2"><i data-lucide="wallet" class="w-5 h-5 text-emerald-600"></i>Painel financeiro do dia</h3><div class="text-3xl font-extrabold text-emerald-700 mt-2">${R$(tot)}</div><div class="text-xs text-slate-500">Repasses Pix recebidos (90%) · ${b.name.split(' (')[0]}</div>
+ <div class="mt-3 space-y-1 text-sm">${b.q.map(x=>`<div class="flex justify-between border-b py-1"><span>${x.n}</span><b class="text-emerald-700">${R$(x.earn)}</b></div>`).join('')}</div></div></div>
+ <div class="grid md:grid-cols-2 gap-3 mt-3"><div class="card"><h3 class="font-bold flex items-center gap-2"><i data-lucide="history" class="w-5 h-5 text-cyan-600"></i>Histórico de viagens</h3><div class="mt-2 text-sm divide-y">${b.hist.map(x=>`<div class="py-1.5 flex justify-between"><span>${x.t} · ${x.v} (${x.b})</span><b>${x.p} pax</b></div>`).join('')}</div></div>
+ <div class="card"><h3 class="font-bold flex items-center gap-2"><i data-lucide="scan-line" class="w-5 h-5 text-cyan-600"></i>Validar Embarque (Modo Offline-First)</h3>
+ <div class="flex rounded-xl bg-slate-100 p-1 mt-3 text-sm font-semibold"><button onclick="setNet(true)" class="flex-1 py-2 rounded-lg ${S.net?'bg-emerald-600 text-white':''}">📶 Online</button><button onclick="setNet(false)" class="flex-1 py-2 rounded-lg ${!S.net?'bg-amber-500 text-white':''}">🏖️ Sem Sinal 4G na Areia</button></div>
+ <div class="flex gap-2 mt-3"><input id="cod" placeholder="Código do bilhete" class="flex-1 border rounded-xl px-3 py-2 font-mono text-sm uppercase"><button onclick="validate($('#cod').value)" class="btn bg-[#0b2545] text-white">Validar</button></div>
+ <button ${S.last?'':'disabled'} onclick="validate(S.last.code)" class="btn w-full mt-2 bg-cyan-600 text-white text-sm">⚡ Testar último bilhete emitido${S.last?' ('+S.last.code+')':''}</button>
+ ${S.vmsg?`<div class="mt-3 rounded-xl p-3 text-sm font-medium ${{green:'bg-emerald-50 text-emerald-800',amber:'bg-amber-50 text-amber-800',red:'bg-red-50 text-red-800'}[S.vmsg.c]}">${S.vmsg.m}</div>`:''}
+ <div class="mt-2 text-xs ${S.pending.length?'text-amber-700':'text-slate-500'}">${S.pending.length?`⏳ ${S.pending.length} check-in(s) aguardando sincronização: ${S.pending.join(', ')}`:'Fila de sincronização vazia'} · ${S.tickets.length} bilhete(s) em cache local</div></div></div>`;
+ return h}
+function render(){
+ $('#app').innerHTML=`<header class="rounded-2xl p-4 text-white" style="background:linear-gradient(135deg,#0b2545,#0e7490)"><div class="flex flex-wrap items-center justify-between gap-3"><div><h1 class="text-2xl font-extrabold flex items-center gap-2"><i data-lucide="anchor" class="w-6 h-6"></i>OrlaLivre</h1><p class="text-xs text-cyan-100">Agendamento transparente e distribuição justa · Maceió – AL</p></div>
+ <div class="flex rounded-xl bg-white/15 p-1 text-sm font-semibold"><button onclick="S.view='t';render()" class="px-3 py-2 rounded-lg ${S.view=='t'?'bg-white text-[#0b2545]':''}">🧳 Turista</button><button onclick="S.view='j';render()" class="px-3 py-2 rounded-lg ${S.view=='j'?'bg-white text-[#0b2545]':''}">⚓ Jangadeiro</button></div></div></header>
+ <main class="mt-3">${S.view=='t'?turista():jang()}</main>`;
+ lucide.createIcons()}
+render();
+</script>
+</body>
+</html>
